@@ -65,6 +65,8 @@
         );
     });
 
+    const targetOrgId: string | null = $derived(targetOrg?.id ?? null);
+
     const currentUserRole = $derived(
         targetOrg?.currentUserMembership?.role ?? OrganizationMemberRole.MEMBER
     );
@@ -210,8 +212,7 @@
     });
 
     $effect(() => {
-        const orgId = targetOrg?.id ?? null;
-        if ($isOrgAdminModalOpen && orgId) {
+        if ($isOrgAdminModalOpen && targetOrgId) {
             untrack(() => {
                 void loadMembersForOrg(targetOrg);
             });
