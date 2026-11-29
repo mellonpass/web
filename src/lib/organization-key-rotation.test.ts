@@ -798,6 +798,17 @@ describe("OrganizationSymmetricKey & CipherKey rotation on member revocation", (
 
     try {
       const identicalClone = structuredClone(org);
+      const renamedOrg = {
+        ...org,
+        name: "Acme Renamed",
+      };
+      const roleChangedOrg = {
+        ...renamedOrg,
+        currentUserMembership: {
+          ...renamedOrg.currentUserMembership,
+          role: OrganizationMemberRole.ADMIN,
+        },
+      };
       const fetchMock = vi
         .fn()
         .mockResolvedValueOnce({
@@ -809,16 +820,13 @@ describe("OrganizationSymmetricKey & CipherKey rotation on member revocation", (
         .mockResolvedValueOnce({
           ok: true,
           json: async () => ({
-            data: {
-              organization: {
-                ...org,
-                name: "Acme Renamed",
-                currentUserMembership: {
-                  ...org.currentUserMembership,
-                  role: OrganizationMemberRole.ADMIN,
-                },
-              },
-            },
+            data: { organization: renamedOrg },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: { organization: roleChangedOrg },
           }),
         });
       vi.stubGlobal("fetch", fetchMock);
@@ -829,6 +837,13 @@ describe("OrganizationSymmetricKey & CipherKey rotation on member revocation", (
 
       await syncOrganizationAndKey(org);
       expect(storeUpdates).toBe(1);
+      expect(get(organizationStore).organizations[0].name).toBe("Acme Renamed");
+      expect(
+        get(organizationStore).organizations[0].currentUserMembership?.role
+      ).toBe(alice.role);
+
+      await syncOrganizationAndKey(renamedOrg);
+      expect(storeUpdates).toBe(2);
       expect(get(organizationStore).organizations[0].name).toBe("Acme Renamed");
       expect(
         get(organizationStore).organizations[0].currentUserMembership?.role
