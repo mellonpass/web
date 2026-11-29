@@ -49,15 +49,26 @@ export async function requests({
     ...options,
   });
 
+  if (response.ok) {
+    if (response.status === 204) {
+      return null;
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw {
+        error: "Invalid server response.",
+        code: undefined,
+        statusCode: response.status,
+      };
+    }
+  }
+
   let data: any = null;
   try {
     data = await response.json();
   } catch {
     data = null;
-  }
-
-  if (response.ok) {
-    return data;
   }
 
   throw {

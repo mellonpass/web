@@ -6,7 +6,7 @@
         generateOrganizationKey,
     } from "$lib/key-generation";
     import { getErrorMessage } from "$lib/requests";
-    import { whoami as fetchWhoami } from "$lib/services/accounts";
+    import { fetchAndCacheWhoami, readCachedWhoami } from "$lib/services/accounts";
     import { createOrganization } from "$lib/services/organizations";
     import { isCreateOrgModalOpen, organizationStore } from "$lib/stores";
     import { toast } from "$lib/toast.svelte";
@@ -26,26 +26,14 @@
     });
 
     async function resolveOwnerPublicKey(): Promise<string> {
-        try {
-            const raw = localStorage.getItem("whoami");
-            const parsed = raw ? JSON.parse(raw) : null;
-            if (parsed?.rsa_public_key) {
-                return parsed.rsa_public_key;
-            }
-        } catch {
-            // Fall through to live whoami request
+        const cachedKey = readCachedWhoami()?.rsa_public_key;
+        if (typeof cachedKey === "string" && cachedKey) {
+            return cachedKey;
         }
 
-        const resp = await fetchWhoami();
-        const rsaPublicKey = resp?.data?.rsa_public_key;
-        if (rsaPublicKey) {
-            try {
-                const payload = { ...resp.data };
-                delete payload.auth;
-                localStorage.setItem("whoami", JSON.stringify(payload));
-            } catch {
-                // Ignore storage errors
-            }
+        const data = await fetchAndCacheWhoami();
+        const rsaPublicKey = data?.rsa_public_key;
+        if (typeof rsaPublicKey === "string" && rsaPublicKey) {
             return rsaPublicKey;
         }
 

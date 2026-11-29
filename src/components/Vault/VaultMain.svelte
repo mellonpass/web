@@ -90,7 +90,10 @@
     const searchFilterUnsubscribe = searchFilter.subscribe((value) => {
         vaultItems = filterItems($vaultItemStore, value);
         if (vaultItems.length > 0) {
-            selectItem(vaultItems[0], false);
+            const currentSelection = $selectedVaultItem
+                ? vaultItems.find((item) => item.id === $selectedVaultItem!.id)
+                : null;
+            selectItem(currentSelection ?? vaultItems[0], false);
         }
     });
 
