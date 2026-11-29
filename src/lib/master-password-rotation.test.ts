@@ -478,6 +478,11 @@ describe("Master Password rotation service & orchestration", () => {
         ok: true,
         status: 200,
         json: async () => ({}),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: null }),
       });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -496,6 +501,18 @@ describe("Master Password rotation service & orchestration", () => {
     });
     expect(noContent).toBeNull();
     expect(jsonSpy).toHaveBeenCalledTimes(1);
+
+    await expect(
+      changePassword({
+        currentLoginHash: "curr-lh",
+        newLoginHash: "new-lh",
+        newProtectedSymmetricKey: "new-psk",
+      })
+    ).rejects.toEqual({
+      error: "Invalid server response.",
+      code: undefined,
+      statusCode: 200,
+    });
 
     await expect(
       changePassword({
@@ -670,17 +687,48 @@ describe("Master Password rotation service & orchestration", () => {
     localStorageSpy.setItem("whoami", JSON.stringify(["not-an-object"]));
     expect(readCachedWhoami()).toBeNull();
 
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        data: {
-          identity: "alice@mellonpass.test",
-          rsa_public_key: "pub-key-b64",
-          auth: { session: "secret" },
-        },
-      }),
-    });
+    for (const primitive of ["null", '"alice"', "123"]) {
+      localStorageSpy.setItem("whoami", primitive);
+      expect(readCachedWhoami()).toBeNull();
+    }
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            identity: "alice@mellonpass.test",
+            rsa_public_key: "pub-key-b64",
+            auth: true,
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            identity: "AnonymousUser",
+            auth: false,
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: null,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [],
+        }),
+      });
     vi.stubGlobal("fetch", fetchMock);
 
     const fetched = await fetchAndCacheWhoami();
@@ -689,6 +737,15 @@ describe("Master Password rotation service & orchestration", () => {
       rsa_public_key: "pub-key-b64",
     });
     expect("auth" in fetched!).toBe(false);
+    expect(readCachedWhoami()).toEqual({
+      identity: "alice@mellonpass.test",
+      rsa_public_key: "pub-key-b64",
+    });
+
+    // Unauthenticated or malformed payloads must return null and preserve existing cache
+    expect(await fetchAndCacheWhoami()).toBeNull();
+    expect(await fetchAndCacheWhoami()).toBeNull();
+    expect(await fetchAndCacheWhoami()).toBeNull();
     expect(readCachedWhoami()).toEqual({
       identity: "alice@mellonpass.test",
       rsa_public_key: "pub-key-b64",

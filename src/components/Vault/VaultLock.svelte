@@ -5,7 +5,11 @@
         clearUserRsaPrivateKey,
         deriveLoginKeysAsync,
     } from "$lib/crypto-client";
-    import { logoutAccount, unlock } from "$lib/services/accounts";
+    import {
+        logoutAccount,
+        readCachedWhoami,
+        unlock,
+    } from "$lib/services/accounts";
     import { invalidateAll } from "$app/navigation";
     import { theme } from "$lib/theme.svelte";
 
@@ -18,8 +22,13 @@
     let cryptoStep = $state("");
     let cryptoPercent = $state(0);
 
-    const whoamiRaw = localStorage.getItem("whoami");
-    const whoami = whoamiRaw ? JSON.parse(whoamiRaw) : { identity: "" };
+    const cachedWhoami = readCachedWhoami();
+    const whoami = {
+        identity:
+            typeof cachedWhoami?.identity === "string"
+                ? cachedWhoami.identity
+                : "",
+    };
     const gravatarUrl = whoami.identity
         ? gravatar.url(whoami.identity, { s: "120", r: "pg", d: "retro" })
         : "";

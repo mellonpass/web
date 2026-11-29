@@ -153,11 +153,19 @@ export function readCachedWhoami(): CachedWhoamiData | null {
   }
 }
 
-/** Fetches `/accounts/whoami`, strips `auth`, caches it in `localStorage`, and returns it. */
+/**
+ * Fetches `/accounts/whoami`, requires `auth === true`, strips `auth`,
+ * caches it in `localStorage`, and returns it (or `null` if unauthenticated/malformed).
+ */
 export async function fetchAndCacheWhoami(): Promise<CachedWhoamiData | null> {
   const resp = await whoami();
   const data = resp?.data;
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    data.auth !== true
+  ) {
     return null;
   }
 
@@ -224,7 +232,14 @@ export const changePassword = async ({
     },
   });
 
-  if (!response || typeof response !== "object" || !("data" in response)) {
+  if (
+    !response ||
+    typeof response !== "object" ||
+    Array.isArray(response) ||
+    !response.data ||
+    typeof response.data !== "object" ||
+    Array.isArray(response.data)
+  ) {
     throw {
       error: "Invalid server response.",
       code: undefined,

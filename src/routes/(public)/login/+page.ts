@@ -1,11 +1,10 @@
-import { whoami } from "$lib/services/accounts";
+import { fetchAndCacheWhoami } from "$lib/services/accounts";
 
 export const load = async () => {
   let render = true;
 
-  const response = await whoami();
-  if (response.data.auth) {
-    localStorage.setItem("whoami", JSON.stringify(response.data));
+  const data = await fetchAndCacheWhoami();
+  if (data) {
     await window.location.assign("/");
     render = false;
   }
