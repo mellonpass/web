@@ -764,6 +764,80 @@ describe("OrganizationSymmetricKey & CipherKey rotation on member revocation", (
     );
   });
 
+  it("syncOrganizationAndKey avoids redundant organizationStore updates when metadata is unchanged", async () => {
+    const orgId = btoa("Organization:22222222-2222-2222-2222-222222222223");
+    const osk = generateOrganizationSymmetricKey();
+    const protectedKey = await encryptOrgKeyWithPublicKey(alice.publicJwk, osk);
+
+    const org = {
+      id: orgId,
+      name: "Acme",
+      keyVersion: 1,
+      created: "2026-11-01T00:00:00Z",
+      updated: "2026-11-01T00:00:00Z",
+      currentUserMembership: {
+        id: alice.memberId,
+        email: alice.email,
+        role: alice.role,
+        status: OrganizationMemberStatus.CONFIRMED,
+        protectedSymmetricKey: protectedKey,
+      },
+    };
+    organizationStore.setOrganizations([org]);
+    organizationStore.setDecryptedKey(orgId, osk);
+
+    let storeUpdates = 0;
+    let firstEmission = true;
+    const unsubscribe = organizationStore.subscribe(() => {
+      if (firstEmission) {
+        firstEmission = false;
+        return;
+      }
+      storeUpdates++;
+    });
+
+    try {
+      const identicalClone = structuredClone(org);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: { organization: identicalClone },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              organization: {
+                ...org,
+                name: "Acme Renamed",
+                currentUserMembership: {
+                  ...org.currentUserMembership,
+                  role: OrganizationMemberRole.ADMIN,
+                },
+              },
+            },
+          }),
+        });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await syncOrganizationAndKey(org);
+      expect(storeUpdates).toBe(0);
+      expect(get(organizationStore).organizations[0]).toBe(org);
+
+      await syncOrganizationAndKey(org);
+      expect(storeUpdates).toBe(1);
+      expect(get(organizationStore).organizations[0].name).toBe("Acme Renamed");
+      expect(
+        get(organizationStore).organizations[0].currentUserMembership?.role
+      ).toBe(OrganizationMemberRole.ADMIN);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("revokeMemberWithRotation zeroes newOsk without repopulating stores when aborted mid-mutation", async () => {
     const orgId = btoa("Organization:33333333-3333-3333-3333-333333333333");
     const oldOsk = generateOrganizationSymmetricKey();

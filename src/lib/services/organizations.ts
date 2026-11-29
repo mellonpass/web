@@ -296,9 +296,39 @@ export function zeroSymmetricKey(key: SymmetricKey | null | undefined): void {
   } catch {}
 }
 
+function areOrganizationsMetadataEqual(
+  a: Organization,
+  b: Organization
+): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.name !== b.name ||
+    a.keyVersion !== b.keyVersion ||
+    a.created !== b.created ||
+    a.updated !== b.updated
+  ) {
+    return false;
+  }
+
+  const memA = a.currentUserMembership;
+  const memB = b.currentUserMembership;
+  if (!memA && !memB) return true;
+  if (!memA || !memB) return false;
+
+  return (
+    memA.id === memB.id &&
+    memA.email === memB.email &&
+    memA.role === memB.role &&
+    memA.status === memB.status &&
+    memA.protectedSymmetricKey === memB.protectedSymmetricKey
+  );
+}
+
 function applyFreshOrganizationMetadata(freshOrg: Organization): void {
   const current = get(organizationStore).organizations;
-  if (!current.some((o) => o.id === freshOrg.id)) return;
+  const existing = current.find((o) => o.id === freshOrg.id);
+  if (!existing || areOrganizationsMetadataEqual(existing, freshOrg)) return;
   organizationStore.setOrganizations(
     current.map((o) => (o.id === freshOrg.id ? freshOrg : o))
   );
