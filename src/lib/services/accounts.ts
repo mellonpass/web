@@ -131,6 +131,58 @@ export const whoami = async () => {
   });
 };
 
+export interface CachedWhoamiData {
+  identity?: string;
+  rsa_public_key?: string;
+  [key: string]: unknown;
+}
+
+/** Reads and parses cached `/accounts/whoami` metadata from `localStorage`. */
+export function readCachedWhoami(): CachedWhoamiData | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem("whoami");
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as CachedWhoamiData;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches `/accounts/whoami`, requires `auth === true`, strips `auth`,
+ * caches it in `localStorage`, and returns it (or `null` if unauthenticated/malformed).
+ */
+export async function fetchAndCacheWhoami(): Promise<CachedWhoamiData | null> {
+  const resp = await whoami();
+  const data = resp?.data;
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    data.auth !== true
+  ) {
+    return null;
+  }
+
+  const payload: CachedWhoamiData = { ...data };
+  delete payload.auth;
+
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem("whoami", JSON.stringify(payload));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  return payload;
+}
+
 export const unlock = async (loginHash: string) => {
   return await requests({
     method: "POST",
@@ -170,7 +222,7 @@ export const changePassword = async ({
     payload.hint = hint;
   }
 
-  return await requests({
+  const response = await requests({
     method: "POST",
     url: `${PUBLIC_SERVER_URL}/accounts/change-password`,
     payload,
@@ -179,4 +231,21 @@ export const changePassword = async ({
       ...(signal ? { signal } : {}),
     },
   });
+
+  if (
+    !response ||
+    typeof response !== "object" ||
+    Array.isArray(response) ||
+    !response.data ||
+    typeof response.data !== "object" ||
+    Array.isArray(response.data)
+  ) {
+    throw {
+      error: "Invalid server response.",
+      code: undefined,
+      statusCode: 200,
+    };
+  }
+
+  return response;
 };

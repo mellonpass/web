@@ -17,7 +17,7 @@
         searchFilter,
         type ModalItemType,
     } from "$lib/stores";
-    import { logoutAccount } from "$lib/services/accounts";
+    import { logoutAccount, readCachedWhoami } from "$lib/services/accounts";
     import { clearUserRsaPrivateKey } from "$lib/crypto-client";
     import { theme } from "$lib/theme.svelte";
 
@@ -87,8 +87,13 @@
         $activeAddModal ? ModalTitles[$activeAddModal] : null
     );
 
-    const whoamiRaw = localStorage.getItem("whoami");
-    const whoami = whoamiRaw ? JSON.parse(whoamiRaw) : { identity: "" };
+    const cachedWhoami = readCachedWhoami();
+    const whoami = {
+        identity:
+            typeof cachedWhoami?.identity === "string"
+                ? cachedWhoami.identity
+                : "",
+    };
     const gravatar_url = whoami.identity
         ? gravatar.url(whoami.identity, { s: "100", r: "pg", d: "retro" })
         : "";

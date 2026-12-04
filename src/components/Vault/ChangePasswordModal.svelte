@@ -4,7 +4,7 @@
     import Icon from "@iconify/svelte";
     import { evaluatePasswordStrength } from "$lib/password-generator";
     import { getErrorMessage } from "$lib/requests";
-    import { whoami as fetchWhoami } from "$lib/services/accounts";
+    import { fetchAndCacheWhoami, readCachedWhoami } from "$lib/services/accounts";
     import { isChangePasswordModalOpen } from "$lib/stores";
     import { toast } from "$lib/toast.svelte";
     import { rotateMasterPassword } from "$lib/vaults";
@@ -80,29 +80,17 @@
     );
 
     function readLocalIdentity(): string {
-        try {
-            const raw = localStorage.getItem("whoami");
-            const parsed = raw ? JSON.parse(raw) : null;
-            return typeof parsed?.identity === "string" ? parsed.identity : "";
-        } catch {
-            return "";
-        }
+        const identity = readCachedWhoami()?.identity;
+        return typeof identity === "string" ? identity : "";
     }
 
     async function resolveAccountEmail(): Promise<string> {
         const cached = readLocalIdentity();
         if (cached) return cached;
 
-        const resp = await fetchWhoami();
-        const identity = resp?.data?.identity;
+        const data = await fetchAndCacheWhoami();
+        const identity = data?.identity;
         if (typeof identity === "string" && identity) {
-            try {
-                const payload = { ...resp.data };
-                delete payload.auth;
-                localStorage.setItem("whoami", JSON.stringify(payload));
-            } catch {
-                // Ignore storage errors
-            }
             return identity;
         }
 
@@ -181,31 +169,23 @@
         return message;
     }
 
+    const STATUS_ERROR_FALLBACKS: Record<number, string> = {
+        401: "Authentication required. Please sign in again.",
+        403: "Security verification failed. Please refresh and try again.",
+        422: "Invalid current master password.",
+        429: "Too many password change attempts. Please try again later.",
+    };
+
     function formatChangePasswordError(err: unknown): string {
         if (err && typeof err === "object" && "statusCode" in err) {
-            const record = err as { statusCode?: number; error?: unknown };
-            if (record.statusCode === 401) {
+            const statusCode = (err as { statusCode?: unknown }).statusCode;
+            if (
+                typeof statusCode === "number" &&
+                statusCode in STATUS_ERROR_FALLBACKS
+            ) {
                 return getSpecificErrorMessage(
                     err,
-                    "Authentication required. Please sign in again."
-                );
-            }
-            if (record.statusCode === 403) {
-                return getSpecificErrorMessage(
-                    err,
-                    "Security verification failed. Please refresh and try again."
-                );
-            }
-            if (record.statusCode === 422) {
-                return getSpecificErrorMessage(
-                    err,
-                    "Invalid current master password."
-                );
-            }
-            if (record.statusCode === 429) {
-                return getSpecificErrorMessage(
-                    err,
-                    "Too many password change attempts. Please try again later."
+                    STATUS_ERROR_FALLBACKS[statusCode]
                 );
             }
         }

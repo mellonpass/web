@@ -10,7 +10,11 @@ import {
 } from "$lib/key-generation";
 import * as keyGeneration from "$lib/key-generation";
 import { getErrorMessage, requests } from "$lib/requests";
-import { changePassword } from "$lib/services/accounts";
+import {
+  changePassword,
+  fetchAndCacheWhoami,
+  readCachedWhoami,
+} from "$lib/services/accounts";
 import { rotateMasterPassword } from "$lib/vaults";
 
 function createSpyStorage() {
@@ -454,5 +458,297 @@ describe("Master Password rotation service & orchestration", () => {
     expect(getErrorMessage({ error: [] }, "Fallback error")).toBe(
       "Fallback error"
     );
+  });
+
+  it("requests() rejects non-JSON 200 OK, allows 204 No Content, and changePassword() rejects malformed 200 OK", async () => {
+    const jsonSpy = vi.fn().mockRejectedValue(new SyntaxError("Unexpected <"));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: jsonSpy,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 204,
+        json: jsonSpy,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: null }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      requests({ method: "GET", url: "http://localhost:8000/test" })
+    ).rejects.toEqual({
+      error: "Invalid server response.",
+      code: undefined,
+      statusCode: 200,
+    });
+    expect(jsonSpy).toHaveBeenCalledTimes(1);
+
+    const noContent = await requests({
+      method: "DELETE",
+      url: "http://localhost:8000/test",
+    });
+    expect(noContent).toBeNull();
+    expect(jsonSpy).toHaveBeenCalledTimes(1);
+
+    await expect(
+      changePassword({
+        currentLoginHash: "curr-lh",
+        newLoginHash: "new-lh",
+        newProtectedSymmetricKey: "new-psk",
+      })
+    ).rejects.toEqual({
+      error: "Invalid server response.",
+      code: undefined,
+      statusCode: 200,
+    });
+
+    await expect(
+      changePassword({
+        currentLoginHash: "curr-lh",
+        newLoginHash: "new-lh",
+        newProtectedSymmetricKey: "new-psk",
+      })
+    ).rejects.toEqual({
+      error: "Invalid server response.",
+      code: undefined,
+      statusCode: 200,
+    });
+  });
+
+  it("rotateMasterPassword handles isAborted() transitions and non-signal AbortError branches while zeroing buffers", async () => {
+    const email = "eve@mellonpass.test";
+    const password = "EveRealPassword!2025";
+    const newPassword = "EveNewPassword!2026#";
+
+    const mk = await generateMasterKey(email, password);
+    const mkBase64 = arrayBufferToBase64(mk);
+    const smk = await generateStretchedMasterKey(mk);
+    const psk = await generateProtectedSymmetricKey(smk);
+    const epsk = psk.toBase64();
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    let capturedDerived: cryptoClient.ChangePasswordDerivedKeys | null = null;
+    let capturedSkBuffer: Uint8Array | null = null;
+
+    // 1. isAborted flips true right after deriveChangePasswordKeysAsync resolves (no AbortSignal)
+    let abortAfterDerive = false;
+    const origDerive = cryptoClient.deriveChangePasswordKeysAsync;
+    vi.spyOn(cryptoClient, "deriveChangePasswordKeysAsync").mockImplementation(
+      async (...args) => {
+        const res = await origDerive(...args);
+        capturedDerived = res;
+        abortAfterDerive = true;
+        return res;
+      }
+    );
+
+    const resAfterDerive = await rotateMasterPassword({
+      email,
+      currentMasterPassword: password,
+      newMasterPassword: newPassword,
+      currentMkBase64: mkBase64,
+      currentEpsk: epsk,
+      isAborted: () => abortAfterDerive,
+    });
+    expect(resAfterDerive).toEqual({
+      aborted: true,
+      newMkBase64: null,
+      newEpsk: null,
+      response: null,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(capturedDerived!.newMasterKey.every((b) => b === 0)).toBe(true);
+    expect(
+      capturedDerived!.newStretchedMasterKey.keybuffer.every((b) => b === 0)
+    ).toBe(true);
+    vi.restoreAllMocks();
+
+    // 2. isAborted flips true right after extractSymmetricKey resolves (before changePassword)
+    let abortAfterExtract = false;
+    vi.spyOn(cryptoClient, "deriveChangePasswordKeysAsync").mockImplementation(
+      async (...args) => {
+        const res = await origDerive(...args);
+        capturedDerived = res;
+        return res;
+      }
+    );
+    const origExtract = keyGeneration.extractSymmetricKey;
+    vi.spyOn(keyGeneration, "extractSymmetricKey").mockImplementation(
+      async (mkArg, pskArg) => {
+        const res = await origExtract(mkArg, pskArg);
+        capturedSkBuffer = res.keybuffer;
+        abortAfterExtract = true;
+        return res;
+      }
+    );
+
+    const resAfterExtract = await rotateMasterPassword({
+      email,
+      currentMasterPassword: password,
+      newMasterPassword: newPassword,
+      currentMkBase64: mkBase64,
+      currentEpsk: epsk,
+      isAborted: () => abortAfterExtract,
+    });
+    expect(resAfterExtract).toEqual({
+      aborted: true,
+      newMkBase64: null,
+      newEpsk: null,
+      response: null,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(capturedSkBuffer!.every((b) => b === 0)).toBe(true);
+    expect(capturedDerived!.newMasterKey.every((b) => b === 0)).toBe(true);
+    expect(
+      capturedDerived!.newStretchedMasterKey.keybuffer.every((b) => b === 0)
+    ).toBe(true);
+
+    // 3. isAborted flips true while fetch rejects with a non-AbortError (kills || -> && mutation)
+    abortAfterExtract = false;
+    let abortDuringFetch = false;
+    vi.spyOn(keyGeneration, "extractSymmetricKey").mockImplementation(
+      async (mkArg, pskArg) => {
+        const res = await origExtract(mkArg, pskArg);
+        capturedSkBuffer = res.keybuffer;
+        return res;
+      }
+    );
+    fetchMock.mockImplementationOnce(async () => {
+      abortDuringFetch = true;
+      throw new TypeError("Failed to fetch");
+    });
+
+    const resNonAbortErr = await rotateMasterPassword({
+      email,
+      currentMasterPassword: password,
+      newMasterPassword: newPassword,
+      currentMkBase64: mkBase64,
+      currentEpsk: epsk,
+      isAborted: () => abortDuringFetch,
+    });
+    expect(resNonAbortErr).toEqual({
+      aborted: true,
+      newMkBase64: null,
+      newEpsk: null,
+      response: null,
+    });
+    expect(capturedSkBuffer!.every((b) => b === 0)).toBe(true);
+    expect(capturedDerived!.newMasterKey.every((b) => b === 0)).toBe(true);
+    expect(
+      capturedDerived!.newStretchedMasterKey.keybuffer.every((b) => b === 0)
+    ).toBe(true);
+
+    // 4. fetch throws AbortError while signal and isAborted remain false
+    fetchMock.mockImplementationOnce(async () => {
+      throw createAbortError();
+    });
+    const resAbortErrorOnly = await rotateMasterPassword({
+      email,
+      currentMasterPassword: password,
+      newMasterPassword: newPassword,
+      currentMkBase64: mkBase64,
+      currentEpsk: epsk,
+      isAborted: () => false,
+    });
+    expect(resAbortErrorOnly).toEqual({
+      aborted: true,
+      newMkBase64: null,
+      newEpsk: null,
+      response: null,
+    });
+
+    mk.fill(0);
+    smk.zero();
+  }, 30_000);
+
+  it("readCachedWhoami and fetchAndCacheWhoami safely parse, strip auth, and cache whoami data", async () => {
+    const localStorageSpy = createSpyStorage();
+    vi.stubGlobal("localStorage", localStorageSpy);
+
+    expect(readCachedWhoami()).toBeNull();
+
+    localStorageSpy.setItem("whoami", "{invalid-json");
+    expect(readCachedWhoami()).toBeNull();
+
+    localStorageSpy.setItem("whoami", JSON.stringify(["not-an-object"]));
+    expect(readCachedWhoami()).toBeNull();
+
+    for (const primitive of ["null", '"alice"', "123"]) {
+      localStorageSpy.setItem("whoami", primitive);
+      expect(readCachedWhoami()).toBeNull();
+    }
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            identity: "alice@mellonpass.test",
+            rsa_public_key: "pub-key-b64",
+            auth: true,
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            identity: "AnonymousUser",
+            auth: false,
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: null,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [],
+        }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const fetched = await fetchAndCacheWhoami();
+    expect(fetched).toEqual({
+      identity: "alice@mellonpass.test",
+      rsa_public_key: "pub-key-b64",
+    });
+    expect("auth" in fetched!).toBe(false);
+    expect(readCachedWhoami()).toEqual({
+      identity: "alice@mellonpass.test",
+      rsa_public_key: "pub-key-b64",
+    });
+
+    // Unauthenticated or malformed payloads must return null and preserve existing cache
+    expect(await fetchAndCacheWhoami()).toBeNull();
+    expect(await fetchAndCacheWhoami()).toBeNull();
+    expect(await fetchAndCacheWhoami()).toBeNull();
+    expect(readCachedWhoami()).toEqual({
+      identity: "alice@mellonpass.test",
+      rsa_public_key: "pub-key-b64",
+    });
   });
 });
